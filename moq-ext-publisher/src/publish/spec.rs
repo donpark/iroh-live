@@ -13,7 +13,10 @@ use tracing::debug;
 
 #[cfg(feature = "file")]
 use super::Medium;
-use super::{AudioEncoding, LocalBroadcast, VideoEncoding};
+use super::{
+    AudioEncoding, AudioRendition, LocalBroadcast, VideoEncoding,
+    encoding::validate_audio_renditions,
+};
 
 /// What [`LocalBroadcast::set_media`] changes: sources by name, how they open, and how they encode.
 ///
@@ -59,6 +62,11 @@ pub struct MediaSpec {
     /// next raw video.
     pub video_encoding: Option<VideoEncoding>,
     /// The audio encoding. `None` keeps the last one, picked by the source at first.
+    ///
+    /// The last one may be several renditions, as
+    /// [`LocalBroadcast::set_audio_renditions`] sets them, and a source
+    /// switch keeps them all. An encoding here replaces them with one
+    /// rendition named after its codec.
     ///
     /// The pick is [`AudioEncoding::voice`] for a microphone and
     /// [`AudioEncoding::music`] for any other source. The AAC of a file whose
@@ -364,20 +372,29 @@ impl LocalBroadcast {
                 .unwrap_or_default()
                 .validate(source.format().rate)?;
         }
-        let audio_encoding = spec.audio_encoding.or_else(|| audio_cell.encoding.clone());
+        let audio_renditions = spec
+            .audio_encoding
+            .map(|encoding| vec![AudioRendition::from_encoding(encoding)])
+            .or_else(|| audio_cell.encoding.clone());
         let audio = match audio {
             Some(audio) => Some(audio),
             None => audio_cell.source().map(Audio::Raw),
         }
         .filter(|_| audio_wins);
-        let raw_audio_encoding = match &audio {
+        let raw_audio_renditions = match &audio {
             Some(Audio::Raw(source)) => {
-                let encoding = audio_encoding
+                let renditions: Vec<AudioRendition> = audio_renditions
                     .clone()
-                    .unwrap_or_else(|| AudioEncoding::default_for(source))
-                    .for_source(source);
-                encoding.validate()?;
-                Some(encoding)
+                    .unwrap_or_else(|| {
+                        vec![AudioRendition::from_encoding(AudioEncoding::default_for(
+                            source,
+                        ))]
+                    })
+                    .into_iter()
+                    .map(|rendition| rendition.for_source(source))
+                    .collect();
+                validate_audio_renditions(&renditions)?;
+                Some(renditions)
             }
             _ => None,
         };
@@ -386,7 +403,7 @@ impl LocalBroadcast {
             video_cell.encoding = video_encoding.clone();
         }
         if audio_wins {
-            audio_cell.encoding = audio_encoding;
+            audio_cell.encoding = audio_renditions;
         }
         {
             let mut kept = self.shared.options.lock().expect("poisoned");
@@ -404,9 +421,9 @@ impl LocalBroadcast {
             #[cfg(feature = "file")]
             Some(Video::LeftOut(reason)) => self.leave_out(Medium::Video, &mut video_cell, reason),
         }
-        match (audio, raw_audio_encoding) {
-            (Some(Audio::Raw(source)), Some(encoding)) => {
-                self.start_audio(&mut audio_cell, source, encoding);
+        match (audio, raw_audio_renditions) {
+            (Some(Audio::Raw(source)), Some(renditions)) => {
+                self.start_audio(&mut audio_cell, source, renditions);
             }
             (Some(Audio::Encoded(source)), _) => self.start_encoded_audio(&mut audio_cell, source),
             #[cfg(feature = "file")]

@@ -1,5 +1,8 @@
 //! The audio publish task: a microphone, or PCM from any other source.
 //!
+//! The source is read once and fans out to one encoder per rendition. A
+//! rendition that fails ends on its own, and the others go on.
+//!
 //! While the broadcast is muted, a raw source's samples encode as silence
 //! and a pre-encoded source's frames are dropped. The track stays open.
 
@@ -18,38 +21,50 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::{
-    Job, SourceClock, encoding::AudioEncoding, pump_frames, report_encoded_end,
+    Job, SourceClock, encoding::AudioRendition, pump_frames, report_encoded_end,
     status::RenditionState,
 };
 use crate::{AudioFrameTiming, stats::AudioEncodeStats};
 
-/// Publishes `source` encoded as `encoding` until it ends or the slot stops.
+/// Publishes `source` encoded as every rendition of `renditions` until it ends or the slot stops.
 pub(super) async fn run(
     mut job: Job,
     source: AudioSource,
-    encoding: AudioEncoding,
+    renditions: Vec<AudioRendition>,
     stop: CancellationToken,
 ) {
     let Some(_tracks) = job.take_over(&stop).await else {
         return;
     };
     let stats = job.stats.audio();
-    let codec = encoding.config.codec.to_string();
-    stats.update(|stats| stats.codec = Some(codec.clone()));
+    stats.update(|stats| {
+        stats.codec = renditions
+            .first()
+            .map(|rendition| rendition.encoding.config.codec.to_string());
+        stats.renditions = renditions
+            .iter()
+            .map(|rendition| {
+                (
+                    rendition.name.clone(),
+                    rendition.encoding.config.codec.to_string(),
+                )
+            })
+            .collect();
+    });
     let result = match source.kind() {
         #[cfg(feature = "capture")]
         // Opened after `take_over`, because an echo canceller attaches to one
         // microphone at a time, and the publication this one replaces holds
         // it until it stops.
         AudioKind::Microphone(capture) => {
-            microphone(&job, &stats, capture.clone(), &encoding, &stop).await
+            microphone(&job, &stats, capture.clone(), &renditions, &stop).await
         }
         AudioKind::Pcm { format, fanout } => match fanout.upgrade() {
             Some(fanout) => {
                 let frames = fanout.subscribe();
                 drop(fanout);
                 let _wanted = source.want();
-                pcm(&job, &stats, *format, frames, &encoding, &stop).await
+                pcm(&job, &stats, *format, frames, &renditions, &stop).await
             }
             // The producer is already gone.
             None => Ok(()),
@@ -122,18 +137,18 @@ pub(super) async fn run_encoded(mut job: Job, source: EncodedAudio, stop: Cancel
     }
 }
 
-/// Encodes PCM from a fan-out receiver.
+/// Encodes PCM from a fan-out receiver into every rendition.
 async fn pcm(
     job: &Job,
     stats: &SharedCell<AudioEncodeStats>,
     format: AudioFormat,
     mut frames: broadcast::Receiver<PcmFrame>,
-    encoding: &AudioEncoding,
+    renditions: &[AudioRendition],
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    let mut encoder = start_encoder(job, input, encoding)?;
-    info!(track = %encoder.track_name(), rate = format.sample_rate, "publishing audio");
+    let mut encoders = Encoders::start(job, stats, input, renditions)?;
+    info!(renditions = ?encoders.names(), rate = format.sample_rate, "publishing audio");
 
     let mut source_clock = SourceClock::new(job.clock.clone());
     // The first frame of a publication follows nothing it published. The
@@ -162,7 +177,7 @@ async fn pcm(
         if gap {
             // The source lost audio. The timeline starts again at this frame,
             // so the lost time stays in the timestamps.
-            encoder.reanchor();
+            encoders.reanchor();
             discontinuity = true;
         }
         let source_timestamp = frame.timestamp;
@@ -171,7 +186,7 @@ async fn pcm(
         // frame before it, timed or not.
         let starts_over = std::mem::take(&mut discontinuity) | source_clock.broke();
         let lost = std::mem::take(&mut dropped);
-        write(job, stats, &mut encoder, frame, || FrameNote {
+        encoders.write(frame, || FrameNote {
             source_timestamp,
             captured_at: Some(sent_at),
             format,
@@ -179,30 +194,185 @@ async fn pcm(
             dropped: lost,
         })?;
     }
-    // Every packet is out. Dropping the finished track releases it.
-    encoder.finish().map(drop).map_err(Error::encoder)
+    // Every packet is out. Dropping the finished tracks releases them.
+    encoders.finish()
 }
 
-/// Opens the encoder of `encoding` for samples in `input`, and reports the slot running.
-fn start_encoder(
-    job: &Job,
-    input: moq_audio::encode::Input,
-    encoding: &AudioEncoding,
-) -> Result<moq_audio::encode::Producer, Error> {
-    let track = encoding.track_name();
-    let options = encoding.options(track.clone());
-    let mut broadcast = job.producer.clone();
-    let encoder =
-        moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
-            .map_err(Error::encoder)?;
-    job.reporter.slot(SlotState::Running);
-    job.reporter.rendition(
-        &track,
-        RenditionState::Encoding {
-            encoder: encoding.config.codec.to_string(),
-        },
-    );
-    Ok(encoder)
+/// The encoder of every rendition that still runs, fed from one source.
+struct Encoders<'a> {
+    job: &'a Job,
+    stats: &'a SharedCell<AudioEncodeStats>,
+    /// Each running rendition's track name and encoder, in the order given.
+    live: Vec<(String, moq_audio::encode::Producer)>,
+    /// Why the last rendition to fail failed, for when none is left.
+    last_err: Option<Error>,
+}
+
+impl<'a> Encoders<'a> {
+    /// Opens an encoder per rendition for samples in `input`, and reports the slot running.
+    ///
+    /// A rendition whose encoder does not open fails alone. Fails only when
+    /// none opens.
+    fn start(
+        job: &'a Job,
+        stats: &'a SharedCell<AudioEncodeStats>,
+        input: moq_audio::encode::Input,
+        renditions: &[AudioRendition],
+    ) -> Result<Self, Error> {
+        let mut encoders = Self {
+            job,
+            stats,
+            live: Vec::with_capacity(renditions.len()),
+            last_err: None,
+        };
+        for rendition in renditions {
+            let options = rendition.encoding.options(rendition.name.clone());
+            let mut broadcast = job.producer.clone();
+            match moq_audio::encode::Producer::new(
+                &mut broadcast,
+                job.catalog.clone(),
+                input.clone(),
+                &options,
+            ) {
+                Ok(encoder) => {
+                    job.reporter.rendition(
+                        &rendition.name,
+                        RenditionState::Encoding {
+                            encoder: rendition.encoding.config.codec.to_string(),
+                        },
+                    );
+                    encoders.live.push((rendition.name.clone(), encoder));
+                }
+                Err(err) => encoders.fail(&rendition.name, Error::encoder(err)),
+            }
+        }
+        encoders.check_any()?;
+        job.reporter.slot(SlotState::Running);
+        Ok(encoders)
+    }
+
+    /// Returns the track names of the running renditions.
+    fn names(&self) -> Vec<&str> {
+        self.live.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// Marks rendition `name` failed with `err`, and drops it from the stats.
+    fn fail(&mut self, name: &str, err: Error) {
+        warn!(rendition = %name, error = format_args!("{err:#}"), "audio rendition failed");
+        self.stats
+            .update(|stats| drop(stats.renditions.remove(name)));
+        self.job.reporter.rendition(
+            name,
+            RenditionState::Failed(ByPtr::new(Error::encoder_msg(format!("{err:#}")))),
+        );
+        self.last_err = Some(err);
+    }
+
+    /// Fails with the last rendition's error once none is left.
+    fn check_any(&mut self) -> Result<(), Error> {
+        if self.live.is_empty() {
+            Err(self
+                .last_err
+                .take()
+                .unwrap_or_else(|| Error::invalid("no audio renditions")))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Starts every encoder's timeline again at the next frame.
+    fn reanchor(&mut self) {
+        for (_, encoder) in &mut self.live {
+            encoder.reanchor();
+        }
+    }
+
+    /// Encodes `frame` into every rendition, or silence of its length while the broadcast is muted.
+    ///
+    /// Silence keeps the tracks and their timelines going, and a voice
+    /// encoding sends next to nothing for it. A rendition whose encoder fails
+    /// ends, and this fails only when none is left. Sends the frame's timing
+    /// while an [`AudioTimings`](crate::AudioTimings) exists, and calls
+    /// `note` only then.
+    fn write(
+        &mut self,
+        mut frame: moq_audio::Frame,
+        note: impl FnOnce() -> FrameNote,
+    ) -> Result<(), Error> {
+        let job = self.job;
+        let muted = job.audio_muted.load(Ordering::Relaxed);
+        if muted {
+            frame.data = Bytes::from(vec![0; frame.data.len()]);
+        }
+        let timed = job
+            .audio_timings
+            .is_observed()
+            .then(|| (note(), self.sent(), Instant::now()));
+        let mut failed = Vec::new();
+        self.live
+            .retain_mut(|(name, encoder)| match encoder.write(&frame) {
+                Ok(()) => true,
+                Err(err) => {
+                    failed.push((std::mem::take(name), Error::encoder(err)));
+                    false
+                }
+            });
+        for (name, err) in failed {
+            self.fail(&name, err);
+        }
+        self.check_any()?;
+        self.stats.update(|stats| stats.frames += 1);
+        if let Some((note, (packets_before, bytes_before), written_at)) = timed {
+            let encoded_at = Instant::now();
+            let (packets, bytes) = self.sent();
+            let channels = note.format.layout.channels() as usize;
+            job.audio_timings.send(AudioFrameTiming {
+                source_timestamp: note.source_timestamp,
+                timestamp: frame.timestamp,
+                samples: frame.data.len() / (size_of::<f32>() * channels).max(1),
+                format: note.format,
+                captured_at: note.captured_at,
+                written_at,
+                encoded_at,
+                packets: packets.saturating_sub(packets_before),
+                encoded_bytes: bytes.saturating_sub(bytes_before),
+                discontinuity: note.discontinuity,
+                dropped: note.dropped,
+                muted,
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns the packets and payload bytes the catalog counted so far, summed over the running renditions.
+    // TODO(upstream): `stats()` builds a map of every rendition for the
+    // entries read here. A per-track accessor, or counts from
+    // `encode::Producer::write`, would avoid that.
+    fn sent(&self) -> (u64, u64) {
+        let stats = self.job.catalog.stats();
+        self.live
+            .iter()
+            .fold((0, 0), |(packets, bytes), (name, _)| {
+                let sent = stats.get(name.as_str());
+                // The catalog keys its stats by rendition ID, which is the track name for audio.
+                debug_assert!(sent.is_some(), "no catalog stats for audio track {name}");
+                sent.map_or((packets, bytes), |sent| {
+                    (packets + sent.frames, bytes + sent.bytes)
+                })
+            })
+    }
+
+    /// Finishes every rendition's track once every packet is out.
+    fn finish(self) -> Result<(), Error> {
+        let mut result = Ok(());
+        for (name, encoder) in self.live {
+            if let Err(err) = encoder.finish() {
+                debug!(rendition = %name, error = %err, "audio rendition did not finish cleanly");
+                result = Err(Error::encoder(err));
+            }
+        }
+        result
+    }
 }
 
 /// The fields of an [`AudioFrameTiming`] known before the frame is encoded.
@@ -212,62 +382,6 @@ struct FrameNote {
     format: AudioFormat,
     discontinuity: bool,
     dropped: u64,
-}
-
-/// Encodes `frame`, or silence of its length while the broadcast is muted.
-///
-/// Silence keeps the track and its timeline going, and a voice encoding
-/// sends next to nothing for it. Sends the frame's timing while an
-/// [`AudioTimings`](crate::AudioTimings) exists, and calls `note` only then.
-fn write(
-    job: &Job,
-    stats: &SharedCell<AudioEncodeStats>,
-    encoder: &mut moq_audio::encode::Producer,
-    mut frame: moq_audio::Frame,
-    note: impl FnOnce() -> FrameNote,
-) -> Result<(), Error> {
-    let muted = job.audio_muted.load(Ordering::Relaxed);
-    if muted {
-        frame.data = Bytes::from(vec![0; frame.data.len()]);
-    }
-    let timed = job
-        .audio_timings
-        .is_observed()
-        .then(|| (note(), sent(job, encoder.track_name()), Instant::now()));
-    encoder.write(&frame).map_err(Error::encoder)?;
-    stats.update(|stats| stats.frames += 1);
-    if let Some((note, (packets_before, bytes_before), written_at)) = timed {
-        let encoded_at = Instant::now();
-        let (packets, bytes) = sent(job, encoder.track_name());
-        let channels = note.format.layout.channels() as usize;
-        job.audio_timings.send(AudioFrameTiming {
-            source_timestamp: note.source_timestamp,
-            timestamp: frame.timestamp,
-            samples: frame.data.len() / (size_of::<f32>() * channels).max(1),
-            format: note.format,
-            captured_at: note.captured_at,
-            written_at,
-            encoded_at,
-            packets: packets.saturating_sub(packets_before),
-            encoded_bytes: bytes.saturating_sub(bytes_before),
-            discontinuity: note.discontinuity,
-            dropped: note.dropped,
-            muted,
-        });
-    }
-    Ok(())
-}
-
-/// Returns the packets and payload bytes the catalog counted on `track` so far.
-// TODO(upstream): `stats()` builds a map of every rendition for the one entry
-// read here. A per-track accessor, or counts from `encode::Producer::write`,
-// would avoid that.
-fn sent(job: &Job, track: &str) -> (u64, u64) {
-    let stats = job.catalog.stats();
-    let sent = stats.get(track);
-    // The catalog keys its stats by rendition ID, which is the track name for audio.
-    debug_assert!(sent.is_some(), "no catalog stats for audio track {track}");
-    sent.map_or((0, 0), |sent| (sent.frames, sent.bytes))
 }
 
 /// Captures a microphone and encodes it as [`pcm`] does.
@@ -282,7 +396,7 @@ async fn microphone(
     job: &Job,
     stats: &SharedCell<AudioEncodeStats>,
     capture: moq_audio::capture::Config,
-    encoding: &AudioEncoding,
+    renditions: &[AudioRendition],
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let (consumer_tx, consumer) = oneshot::channel();
@@ -316,7 +430,7 @@ async fn microphone(
         let consumer = consumer
             .await
             .map_err(|_| Error::device_msg("the microphone thread stopped before it started"))??;
-        capture_loop(job, stats, consumer, encoding, stop).await
+        capture_loop(job, stats, consumer, renditions, stop).await
     }
     .await;
     // The capture thread holds the device and the echo canceller. A
@@ -327,13 +441,13 @@ async fn microphone(
     result
 }
 
-/// Encodes the buffers of a microphone's capture until it fails or the slot stops.
+/// Encodes the buffers of a microphone's capture into every rendition until it fails or the slot stops.
 #[cfg(feature = "capture")]
 async fn capture_loop(
     job: &Job,
     stats: &SharedCell<AudioEncodeStats>,
     mut capture: moq_audio::capture::Consumer,
-    encoding: &AudioEncoding,
+    renditions: &[AudioRendition],
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let input = capture.input().clone();
@@ -342,8 +456,8 @@ async fn capture_loop(
         sample_rate: rate,
         layout: input.layout,
     };
-    let mut encoder = start_encoder(job, input, encoding)?;
-    info!(track = %encoder.track_name(), rate, "publishing microphone");
+    let mut encoders = Encoders::start(job, stats, input, renditions)?;
+    info!(renditions = ?encoders.names(), rate, "publishing microphone");
     // The first buffer of a publication follows nothing it published.
     let mut discontinuity = true;
     loop {
@@ -356,7 +470,7 @@ async fn capture_loop(
         let buffer = buffer.map_err(|err| Error::device_msg(err.to_string()))?;
         if buffer.gap {
             // Samples went missing, so the sample count no longer follows the clock.
-            encoder.reanchor();
+            encoders.reanchor();
             discontinuity = true;
         }
         if buffer.data.is_empty() {
@@ -369,7 +483,7 @@ async fn capture_loop(
         let timestamp = captured_at(&job.clock, buffer.captured);
         let frame = moq_audio::Frame::new(timestamp, data.into());
         let starts_over = std::mem::take(&mut discontinuity);
-        write(job, stats, &mut encoder, frame, || FrameNote {
+        encoders.write(frame, || FrameNote {
             source_timestamp: timestamp,
             // A capture instant is at most a device buffer before now, so std's clock holds it.
             captured_at: Some(buffer.captured.into_std()),
@@ -378,7 +492,7 @@ async fn capture_loop(
             dropped: 0,
         })?;
     }
-    encoder.finish().map(drop).map_err(Error::encoder)
+    encoders.finish()
 }
 
 /// Returns `captured` on the broadcast clock, or the clock's now for an instant it cannot name.
