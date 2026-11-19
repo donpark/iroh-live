@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::{
-    Job, SourceClock, encoding::AudioRendition, pump_frames, report_encoded_end,
+    Bitrates, Job, SourceClock, encoding::AudioRendition, pump_frames, report_encoded_end,
     status::RenditionState,
 };
 use crate::{AudioFrameTiming, stats::AudioEncodeStats};
@@ -146,6 +146,9 @@ async fn pcm(
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
     let mut encoders = Encoders::start(job, stats, input, renditions)?;
     info!(renditions = ?encoders.names(), rate = format.sample_rate, "publishing audio");
+    let mut bitrates = job.bitrates.clone();
+    // Rates asked for before the encoders existed apply now.
+    encoders.retune(&bitrates.borrow_and_update().clone());
 
     let mut source_clock = SourceClock::new(job.clock.clone());
     let mut mute = job.audio_muted.clone();
@@ -167,6 +170,11 @@ async fn pcm(
                 // The first frame after an unmute anchors the timeline again.
                 discontinuity |= muted && !now;
                 muted = now;
+                continue;
+            }
+            // The sender goes with the slot. Once it has, nothing more can be asked.
+            Ok(()) = bitrates.changed() => {
+                encoders.retune(&bitrates.borrow_and_update().clone());
                 continue;
             }
             frame = frames.recv() => frame,
@@ -283,6 +291,24 @@ impl<'a> Encoders<'a> {
                 .unwrap_or_else(|| Error::invalid("no audio renditions")))
         } else {
             Ok(())
+        }
+    }
+
+    /// Retunes every running rendition that `rates` names to its rate.
+    fn retune(&mut self, rates: &Bitrates) {
+        for (name, encoder) in &mut self.live {
+            let Some(&rate) = rates.get(name.as_str()) else {
+                continue;
+            };
+            if encoder.bitrate() == rate {
+                continue;
+            }
+            match encoder.set_bitrate(rate) {
+                Ok(()) => debug!(rendition = %name, bps = rate.as_bps(), "audio bitrate retuned"),
+                Err(err) => {
+                    warn!(rendition = %name, bps = rate.as_bps(), error = %err, "audio bitrate refused");
+                }
+            }
         }
     }
 
@@ -487,6 +513,9 @@ async fn capture_loop(
     info!(renditions = ?encoders.names(), rate, "publishing microphone");
     let mut mute = job.audio_muted.clone();
     let mut muted = *mute.borrow_and_update();
+    let mut bitrates = job.bitrates.clone();
+    // Rates asked for before the encoders existed apply now.
+    encoders.retune(&bitrates.borrow_and_update().clone());
     // The first buffer of a publication follows nothing it published.
     let mut discontinuity = true;
     loop {
@@ -502,6 +531,11 @@ async fn capture_loop(
                 // The first buffer after an unmute anchors the timeline again.
                 discontinuity |= muted && !now;
                 muted = now;
+                continue;
+            }
+            // The sender goes with the slot. Once it has, nothing more can be asked.
+            Ok(()) = bitrates.changed() => {
+                encoders.retune(&bitrates.borrow_and_update().clone());
                 continue;
             }
             buffer = capture.read() => buffer,
