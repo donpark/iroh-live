@@ -148,7 +148,13 @@ struct Job {
     video_timings: TimingSender<VideoFrameTiming>,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
+    /// Bitrates asked for by track name while the task runs, from
+    /// [`LocalBroadcast::set_audio_bitrate`]. Audio only; video ignores it.
+    bitrates: watch::Receiver<Bitrates>,
 }
+
+/// Target bitrates by rendition track name.
+type Bitrates = std::collections::BTreeMap<String, moq_net::bandwidth::Rate>;
 
 impl Job {
     /// Reports the slot running, with `rendition` publishing pre-encoded frames.
@@ -515,6 +521,10 @@ struct Slot<S> {
     task: SlotTask,
     /// The raw source, kept so the broadcast can hand it back. `None` for a pre-encoded stream.
     source: Option<S>,
+    /// The slot's track names.
+    names: Vec<String>,
+    /// Bitrates the running task applies by track name.
+    bitrates: watch::Sender<Bitrates>,
 }
 
 /// One slot of a broadcast: its task, the last encoding `E` it was given, and its last claim.
@@ -920,6 +930,41 @@ impl LocalBroadcast {
         });
     }
 
+    /// Retunes the encoder of the audio rendition `name` to `bitrate` while it runs.
+    ///
+    /// For rate adaptation: a sender lowers its audio bitrate as its uplink
+    /// estimate falls, and raises it again. The rate holds until the audio is
+    /// set again, which starts every rendition at its configured bitrate.
+    /// The encoder clamps to what its codec accepts and reports a rate it
+    /// refuses in the log; the catalog follows the new rate.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Closed`] after [`close`](Self::close), and with an
+    /// invalid-argument error if no audio is set, `name` is not one of its
+    /// renditions, or the audio is pre-encoded.
+    pub fn set_audio_bitrate(
+        &self,
+        name: &str,
+        bitrate: moq_net::bandwidth::Rate,
+    ) -> Result<(), Error> {
+        let cell = self.shared.audio.lock().expect("poisoned");
+        self.check_open()?;
+        let Some(slot) = cell.slot.as_ref() else {
+            return Err(Error::invalid("no audio is set"));
+        };
+        if slot.source.is_none() {
+            return Err(Error::invalid("pre-encoded audio has no encoder to retune"));
+        }
+        if !slot.names.iter().any(|known| known == name) {
+            return Err(Error::invalid(format!("no audio rendition named {name:?}")));
+        }
+        slot.bitrates.send_modify(|rates| {
+            rates.insert(name.to_string(), bitrate);
+        });
+        Ok(())
+    }
+
     /// Creates a latest-value JSON track `name` in the broadcast, next to the media.
     ///
     /// For a setting or a status that rides along with the video and audio:
@@ -1213,6 +1258,7 @@ impl LocalBroadcast {
         };
         let generation = cell.next_number();
         let handing_over = Arc::new(AtomicBool::new(false));
+        let (bitrates, bitrates_rx) = watch::channel(Bitrates::new());
         let job = Job {
             producer: shared.producer.clone(),
             catalog: shared.catalog.lock().expect("poisoned").clone(),
@@ -1227,12 +1273,15 @@ impl LocalBroadcast {
             audio_timings: shared.audio_timings.clone(),
             video_timings: shared.video_timings.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),
+            bitrates: bitrates_rx,
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));
         cell.slot = Some(Slot {
             generation,
             task,
             source,
+            names,
+            bitrates,
         });
     }
 
