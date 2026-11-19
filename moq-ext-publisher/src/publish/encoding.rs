@@ -377,6 +377,70 @@ impl From<moq_audio::encode::Config> for AudioEncoding {
     }
 }
 
+/// One encoding of a broadcast's audio.
+///
+/// A broadcast can publish the same audio in several renditions, such as a
+/// low and a high bitrate, or two codecs. Each rendition is a track of its
+/// own in the catalog, and a subscriber picks the one it can decode and its
+/// link can carry.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AudioRendition {
+    /// The track name, which a subscriber picks the rendition by.
+    pub name: String,
+    /// The encoder settings and group span.
+    pub encoding: AudioEncoding,
+}
+
+impl AudioRendition {
+    /// Creates a rendition published as track `name`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, encoding: impl Into<AudioEncoding>) -> Self {
+        Self {
+            name: name.into(),
+            encoding: encoding.into(),
+        }
+    }
+
+    /// Creates a rendition named after its codec, as `set_audio` publishes.
+    #[must_use]
+    pub fn from_encoding(encoding: impl Into<AudioEncoding>) -> Self {
+        let encoding = encoding.into();
+        Self::new(encoding.track_name(), encoding)
+    }
+
+    /// Returns this rendition for `source`, as [`AudioEncoding::for_source`] does.
+    pub(crate) fn for_source(self, source: &AudioSource) -> Self {
+        Self {
+            name: self.name,
+            encoding: self.encoding.for_source(source),
+        }
+    }
+}
+
+/// Checks a set of audio renditions without opening an encoder.
+pub(crate) fn validate_audio_renditions(renditions: &[AudioRendition]) -> Result<(), Error> {
+    if renditions.is_empty() {
+        return Err(Error::invalid(
+            "an audio encoding needs at least one rendition",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for rendition in renditions {
+        if rendition.name.is_empty() {
+            return Err(Error::invalid("a rendition name cannot be empty"));
+        }
+        if !seen.insert(rendition.name.as_str()) {
+            return Err(Error::invalid(format!(
+                "two renditions are named {}",
+                rendition.name
+            )));
+        }
+        rendition.encoding.validate()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +534,22 @@ mod tests {
         assert_eq!(encoding.config.layout, moq_audio::Layout::Mono);
         assert_eq!(encoding.config.codec, moq_audio::encode::Codec::Opus);
         assert!(encoding.validate().is_ok());
+    }
+
+    #[test]
+    fn audio_renditions_need_distinct_names() {
+        let low = AudioRendition::new("low", AudioEncoding::voice());
+        let high = AudioRendition::new("high", AudioEncoding::music());
+        assert!(validate_audio_renditions(&[low.clone(), high]).is_ok());
+        assert!(validate_audio_renditions(&[low.clone(), low]).is_err());
+        assert!(validate_audio_renditions(&[]).is_err());
+        assert!(
+            validate_audio_renditions(&[AudioRendition::new("", AudioEncoding::voice())]).is_err()
+        );
+        assert_eq!(
+            AudioRendition::from_encoding(AudioEncoding::voice()).name,
+            "opus"
+        );
     }
 
     #[test]

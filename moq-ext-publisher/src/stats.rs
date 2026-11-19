@@ -148,9 +148,14 @@ impl FrameSizes {
 /// The audio publication.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioEncodeStats {
-    /// The codec, such as `opus`.
+    /// The codec of the first rendition, such as `opus`.
     pub codec: Option<String>,
-    /// PCM frames written to the encoder, or a microphone's capture buffers read while unmuted.
+    /// The codec of each rendition, by track name.
+    ///
+    /// What each track has sent is in [`PublishStats::sent`] under the same
+    /// name. A rendition that failed is no longer listed.
+    pub renditions: BTreeMap<String, String>,
+    /// PCM frames written to the encoders, or a microphone's capture buffers read while unmuted.
     pub frames: u64,
     /// PCM frames lost because the broadcast fell behind its source, or a microphone's buffers
     /// that followed lost samples.

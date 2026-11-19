@@ -24,7 +24,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 pub use self::{
     audio_timing::{AudioFrameTiming, AudioTimings},
-    encoding::{AudioEncoding, VideoEncoding, VideoRendition},
+    encoding::{AudioEncoding, AudioRendition, VideoEncoding, VideoRendition},
     spec::MediaSpec,
     status::{PublishStatus, RenditionState},
     timings::Timings,
@@ -572,8 +572,8 @@ impl<E, S: Clone> SlotCell<E, S> {
 /// The video slot of a broadcast.
 type VideoCell = SlotCell<VideoEncoding, VideoSource>;
 
-/// The audio slot of a broadcast.
-type AudioCell = SlotCell<AudioEncoding, AudioSource>;
+/// The audio slot of a broadcast, which keeps the last renditions it was given.
+type AudioCell = SlotCell<Vec<AudioRendition>, AudioSource>;
 
 /// The state every clone of a [`LocalBroadcast`] shares.
 #[derive(derive_more::Debug)]
@@ -843,6 +843,9 @@ impl LocalBroadcast {
     /// `encoding` is an [`AudioEncoding`], such as [`AudioEncoding::voice`],
     /// or a moq-audio `encode::Config` with the default group span.
     ///
+    /// The one rendition is named after the codec, such as `opus`.
+    /// [`set_audio_renditions`](Self::set_audio_renditions) publishes several.
+    ///
     /// A microphone opens when the publication starts. If it fails then or
     /// later, the audio slot shows the failure in [`status`](Self::status) and
     /// stays failed until the audio is set again.
@@ -860,23 +863,60 @@ impl LocalBroadcast {
         source: AudioSource,
         encoding: impl Into<AudioEncoding>,
     ) -> Result<(), Error> {
-        let encoding = encoding.into();
-        encoding.validate()?;
+        self.set_audio_renditions(source, [AudioRendition::from_encoding(encoding)])
+    }
+
+    /// Encodes `source` into every rendition of `renditions`, replacing the current audio.
+    ///
+    /// The source is read once, and every rendition encodes the same audio
+    /// into a track of its own: two bitrates, or two codecs for subscribers
+    /// that decode different ones. A subscriber reads only the rendition it
+    /// picks, so the others cost encoding but no bandwidth on its link. A
+    /// later [`set_media`](Self::set_media) without an audio encoding keeps
+    /// these renditions.
+    ///
+    /// A rendition whose encoder fails to open, or fails later, shows as
+    /// failed in [`status`](Self::status) and ends, while the others go on.
+    /// The slot fails only when every rendition has.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an empty list, two renditions with one name, an invalid
+    /// encoding, or with [`Error::Closed`] after [`close`](Self::close).
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    pub fn set_audio_renditions(
+        &self,
+        source: AudioSource,
+        renditions: impl IntoIterator<Item = AudioRendition>,
+    ) -> Result<(), Error> {
+        let renditions: Vec<AudioRendition> = renditions.into_iter().collect();
+        encoding::validate_audio_renditions(&renditions)?;
         let mut cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
         cell.new_claim();
-        cell.encoding = Some(encoding.clone());
-        self.start_audio(&mut cell, source, encoding);
+        cell.encoding = Some(renditions.clone());
+        self.start_audio(&mut cell, source, renditions);
         Ok(())
     }
 
-    /// Starts encoding `source` into `encoding`, which the caller validated.
-    fn start_audio(&self, cell: &mut AudioCell, source: AudioSource, encoding: AudioEncoding) {
-        let name = encoding.track_name();
-        info!(parent: &self.shared.span, source = source.label(), track = %name, "audio set");
+    /// Starts encoding `source` into `renditions`, which the caller validated.
+    fn start_audio(
+        &self,
+        cell: &mut AudioCell,
+        source: AudioSource,
+        renditions: Vec<AudioRendition>,
+    ) {
+        let names: Vec<String> = renditions
+            .iter()
+            .map(|rendition| rendition.name.clone())
+            .collect();
+        info!(parent: &self.shared.span, source = source.label(), renditions = ?names, "audio set");
         let kept = Some(source.clone());
-        self.replace(Medium::Audio, cell, vec![name], kept, move |job, stop| {
-            audio::run(job, source, encoding, stop)
+        self.replace(Medium::Audio, cell, names, kept, move |job, stop| {
+            audio::run(job, source, renditions, stop)
         });
     }
 
