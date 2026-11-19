@@ -44,7 +44,8 @@ pub struct AudioFrameTiming {
     /// How many encoded packets the frame completed and published.
     ///
     /// Zero for a frame that leaves a partial packet in the encoder, and for
-    /// one whose packets a voice encoding dropped as silence.
+    /// one whose packets a voice encoding dropped as silence. With several
+    /// renditions, the sum over all of them.
     pub packets: u64,
     /// The payload bytes of those packets.
     pub encoded_bytes: u64,
