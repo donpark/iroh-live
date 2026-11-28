@@ -17,11 +17,15 @@ iroh = { workspace = true }
 kio = { workspace = true }
 moq-net = { workspace = true }
 n0-error = "1.0.3"
+n0-future = "0.3.2"
+noq-proto = { workspace = true }
 tracing = "0.1.44"
 
 [dev-dependencies]
 # The tests' crypto provider: rind, pure Rust.
 rind-rustls = "0.23.5"
 rustls = { version = "0.23.46", default-features = false, features = ["std"] }
+# `test-utils`: a local relay for the direct-only path tests.
+iroh = { workspace = true, features = ["test-utils"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
 url = "2.5.9"
