@@ -11,6 +11,10 @@
 //! - [`SendGroup`] is moq-net's send group on iroh: it packs a group's
 //!   priority and its streams' orders into iroh's stream urgency, so
 //!   equal-priority subscriptions share the bytes.
+//! - [`StreamPaths`] says which network paths the media streams may use:
+//!   [`StreamPaths::DirectOnly`] keeps them off the relay (iroh's stream
+//!   affinity); set it for every new transport with
+//!   [`set_default_stream_paths`], or per transport.
 //! - [`ALPN`], [`alpns`] and [`HANDSHAKE_TIMEOUT`] are the protocol
 //!   identifiers to dial and mount a handler with, and the bound on a
 //!   session's setup.
@@ -36,6 +40,7 @@
 
 mod error;
 mod group;
+mod paths;
 mod stream;
 mod transport;
 
@@ -44,6 +49,7 @@ use std::time::Duration;
 pub use self::{
     error::{Error, TransportError},
     group::SendGroup,
+    paths::{StreamPaths, default_stream_paths, set_default_stream_paths},
     stream::{RecvStream, SendStream},
     transport::Transport,
 };
