@@ -58,6 +58,20 @@ impl SendStream {
         stream
     }
 
+    /// The noq stream, shared with its send group, for a transport that
+    /// steers its path (`moq-transport-iroh`'s `StreamPaths`). Lock it only
+    /// briefly: every write takes the same lock.
+    pub fn shared(&self) -> &std::sync::Arc<std::sync::Mutex<noq::SendStream>> {
+        &self.stream
+    }
+
+    /// Resets the stream before anything is written; moq-net's first write
+    /// then fails and it drops the group.
+    pub fn refuse(&mut self, code: noq::VarInt) {
+        self.is_ended = true;
+        group::lock(&self.stream).reset(code).ok();
+    }
+
     /// Sets the urgency of a stream outside every group.
     fn apply_ungrouped(&self) {
         group::lock(&self.stream)

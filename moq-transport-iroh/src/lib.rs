@@ -6,6 +6,11 @@
 //! MoQ version the transport speaks. Streams, send groups and the ALPN are
 //! those of `moq-transport-noq`, since iroh runs on noq.
 //!
+//! [`StreamPaths`] says which network paths the media streams may use:
+//! [`StreamPaths::DirectOnly`] keeps them off the relay (iroh's stream
+//! affinity). Set it for every new transport with [`set_default_stream_paths`],
+//! or per transport with [`Transport::with_stream_paths`].
+//!
 //! Raw QUIC has no request URI, so the request path and any token travel in
 //! the MoQ SETUP.
 //!
@@ -26,10 +31,15 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod paths;
 mod transport;
 
 pub use moq_transport_noq::{
     ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, versions,
 };
 
-pub use self::{error::Error, transport::Transport};
+pub use self::{
+    error::Error,
+    paths::{StreamPaths, default_stream_paths, set_default_stream_paths},
+    transport::Transport,
+};
