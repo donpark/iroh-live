@@ -21,7 +21,10 @@ use moq_net::transport::{
 use n0_error::e;
 use tracing::{debug, warn};
 
-use crate::{ALPN, Error, RecvStream, SendGroup, SendStream, TransportError};
+use crate::{
+    ALPN, Error, RecvStream, SendGroup, SendStream, StreamPaths, TransportError,
+    paths::{self, DirectPin},
+};
 
 /// moq-net's poll transport over one iroh connection.
 ///
@@ -56,6 +59,8 @@ pub struct Transport {
     recv_datagram: OpSlot<Result<Bytes, ConnectionError>>,
     closed: OpSlot<ConnectionError>,
     wire: Wire,
+    /// Under [`StreamPaths::DirectOnly`]: keeps uni streams on direct paths.
+    direct: Option<DirectPin>,
 }
 
 /// The halves of a bidirectional stream as iroh hands them out.
@@ -97,7 +102,12 @@ impl Transport {
             return Err(e!(Error::UnsupportedAlpn { alpn }));
         }
         debug!(%alpn, %peer, side = ?connection.side(), "MoQ transport opened");
+        let direct = match crate::default_stream_paths() {
+            StreamPaths::Any => None,
+            StreamPaths::DirectOnly => Some(DirectPin::new(connection.clone())),
+        };
         Ok(Self {
+            direct,
             connection,
             accept_uni: OpSlot::default(),
             accept_bi: OpSlot::default(),
@@ -140,6 +150,28 @@ impl Transport {
     ) -> Result<Self, Error> {
         let connection = endpoint.connect(peer, ALPN).await.map_err(Error::connect)?;
         Self::new(connection)
+    }
+
+    /// Sets which network paths this transport's unidirectional (media)
+    /// streams may use, in place of the
+    /// [default](crate::set_default_stream_paths). Applies to streams opened
+    /// from now on.
+    #[must_use]
+    pub fn with_stream_paths(mut self, paths: StreamPaths) -> Self {
+        self.direct = match paths {
+            StreamPaths::Any => None,
+            StreamPaths::DirectOnly => Some(DirectPin::new(self.connection.clone())),
+        };
+        self
+    }
+
+    /// The network paths this transport's unidirectional streams may use.
+    #[must_use]
+    pub fn stream_paths(&self) -> StreamPaths {
+        match self.direct {
+            Some(_) => StreamPaths::DirectOnly,
+            None => StreamPaths::Any,
+        }
     }
 
     /// Returns the iroh connection the transport runs over.
@@ -197,7 +229,19 @@ impl poll::Session for Transport {
     ) -> Poll<Result<SendStream, TransportError>> {
         let start = self.start(|conn| async move { conn.open_uni().await });
         poll_op(&self.open_uni, waiter, start)
-            .map_ok(|send| SendStream::new(send, options))
+            .map_ok(|send| {
+                let mut stream = SendStream::new(send, options);
+                // A group with no direct path is dropped now, not parked on
+                // the relay: blocked data would hold the connection's send
+                // window, and late media is no use.
+                if let Some(direct) = &self.direct
+                    && !direct.attach(stream.shared())
+                {
+                    debug!("no direct path; refusing a media stream");
+                    stream.refuse(paths::REFUSED);
+                }
+                stream
+            })
             .map_err(Into::into)
     }
 
