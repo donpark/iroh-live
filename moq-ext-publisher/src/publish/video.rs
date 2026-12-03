@@ -129,6 +129,7 @@ pub(super) async fn run_raw(
         handing_over,
         stats,
         reporter,
+        bitrates,
         ..
     } = job;
     // Every encoder task holds a share of the track names. Encoder tasks
@@ -205,6 +206,7 @@ pub(super) async fn run_raw(
             interval: frame_interval(rendition, rate),
             reporter: reporter.clone(),
             stats: stats.rendition(&rendition.name),
+            bitrates: bitrates.clone(),
             stop: stop.clone(),
         };
         encoders.spawn(
@@ -454,6 +456,10 @@ struct Encoder {
     interval: Option<Duration>,
     reporter: Reporter,
     stats: moq_ext_sources::stats::SharedCell<RenditionEntry>,
+    /// The bitrates asked for by rendition name ([`LocalBroadcast::set_video_bitrate`]).
+    ///
+    /// [`LocalBroadcast::set_video_bitrate`]: crate::LocalBroadcast::set_video_bitrate
+    bitrates: tokio::sync::watch::Receiver<super::Bitrates>,
     stop: CancellationToken,
 }
 
@@ -569,6 +575,7 @@ impl Encoder {
                 Err(err) => return Err(encode_error(err)),
             };
             self.report_encoder(encoder.name());
+            self.retune(&mut encoder).await;
             // Per encoder, since a fresh one opens with a keyframe that serves
             // every earlier request.
             let mut cuts = Cuts::opening();
@@ -615,6 +622,9 @@ impl Encoder {
                         return Ok(self.stopped());
                     }
                 };
+                if self.bitrates.has_changed().unwrap_or(false) {
+                    self.retune(&mut encoder).await;
+                }
                 requested |= self.frames.keyframe_requested();
                 let mapped = self.clock.map(frame.timestamp, self.frames.sent_at());
                 if self.clock.broke() {
@@ -658,6 +668,7 @@ impl Encoder {
                         .await
                         .map_err(encode_error)?;
                     self.report_encoder(encoder.name());
+                    self.retune(&mut encoder).await;
                     cuts = Cuts::opening();
                     can_cut = encoder.applied().cut;
                 }
@@ -697,6 +708,7 @@ impl Encoder {
                             .await
                             .map_err(encode_error)?;
                         self.report_encoder(encoder.name());
+                        self.retune(&mut encoder).await;
                         cuts = Cuts::opening();
                         can_cut = encoder.applied().cut;
                         continue;
@@ -741,6 +753,20 @@ impl Encoder {
                     }
                 });
             }
+        }
+    }
+
+    /// Retunes `encoder` to the bitrate asked for this rendition, if any.
+    ///
+    /// Runs on every encoder this opens, before its first frame, so a viewer
+    /// who arrives starts at the rate asked for, keyframe included.
+    async fn retune(&mut self, encoder: &mut encode::Sink) {
+        let Some(rate) = self.bitrates.borrow_and_update().get(&self.name).copied() else {
+            return;
+        };
+        match encoder.set_bitrate(rate).await {
+            Ok(()) => debug!(bps = rate.as_bps(), "video bitrate retuned"),
+            Err(err) => warn!(bps = rate.as_bps(), error = %err, "video bitrate refused"),
         }
     }
 
