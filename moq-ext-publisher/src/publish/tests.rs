@@ -866,3 +866,115 @@ async fn an_audio_rendition_takes_a_new_bitrate_while_it_runs() {
         RenditionState::Encoding { .. }
     ));
 }
+
+/// A 360p source of random 16x16 blocks, new each frame, and the task pushing it.
+///
+/// Detail the encoder spends more on the more it is given: about 750 kbps
+/// under a 2 Mbps cap and 280 kbps under 150 kbps, where the encoder runs out
+/// of quantizer.
+fn block_noise() -> (VideoSource, tokio::task::JoinHandle<()>) {
+    let size = moq_video::Size::new(640, 360);
+    let fps = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate: fps });
+    let pushing = tokio::spawn(async move {
+        let clock = moq_mux::Clock::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(33));
+        let mut state = 0x9e37_79b9_u32;
+        let (width, height) = (size.width as usize, size.height as usize);
+        loop {
+            tick.tick().await;
+            let across = width.div_ceil(16);
+            let blocks: Vec<u8> = (0..across * height.div_ceil(16))
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    state as u8
+                })
+                .collect();
+            let mut pixels = vec![0x80; moq_video::I420::len(size).expect("a valid size")];
+            for y in 0..height {
+                for x in 0..width {
+                    pixels[y * width + x] = blocks[(y / 16) * across + x / 16];
+                }
+            }
+            let picture = moq_video::I420::new(size, pixels).expect("a whole picture");
+            let frame = moq_video::Frame::new(moq_video::Surface::I420(picture), clock.now());
+            if sender.push(frame).is_err() {
+                return;
+            }
+        }
+    });
+    (source, pushing)
+}
+
+/// A watched video rendition encodes at a bitrate set while it runs; unknown names and no video are refused.
+#[tokio::test]
+async fn a_video_rendition_takes_a_new_bitrate_while_it_runs() {
+    let rate = moq_net::bandwidth::Rate::from_kbps(150);
+    assert!(
+        LocalBroadcast::new()
+            .set_video_bitrate("360p", rate)
+            .is_err(),
+        "no video is set yet"
+    );
+    let (source, pushing) = block_noise();
+    let mut rendition = crate::VideoRendition::new("360p");
+    rendition.config.bitrate = Some(moq_net::bandwidth::Rate::from_kbps(2_000));
+    let (broadcast, name, _subscribing) = watch_until_sent(source, rendition).await;
+    assert!(broadcast.set_video_bitrate("missing", rate).is_err());
+
+    // Bits per second the track carried over two seconds.
+    let measure = |broadcast: LocalBroadcast, name: String| async move {
+        let before = sent(&broadcast, &name).bytes;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        (sent(&broadcast, &name).bytes - before) * 8 / 2
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let configured = measure(broadcast.clone(), name.clone()).await;
+    broadcast
+        .set_video_bitrate("360p", rate)
+        .expect("a running rendition takes a bitrate");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let retuned = measure(broadcast.clone(), name.clone()).await;
+    assert!(
+        retuned * 3 < configured * 2,
+        "{configured} bps at the configured rate, {retuned} bps after the retune"
+    );
+    pushing.abort();
+}
+
+/// A rendition retuned before anyone watches it opens at that rate, keyframe included.
+#[tokio::test]
+async fn a_video_rendition_opens_at_the_bitrate_set_before_it_was_watched() {
+    let (source, pushing) = block_noise();
+    let broadcast = LocalBroadcast::new();
+    let mut rendition = crate::VideoRendition::new("360p");
+    rendition.config.bitrate = Some(moq_net::bandwidth::Rate::from_kbps(2_000));
+    broadcast
+        .set_video(source, crate::VideoEncoding::single(rendition))
+        .expect("a valid encoding");
+    broadcast
+        .set_video_bitrate("360p", moq_net::bandwidth::Rate::from_kbps(150))
+        .expect("an idle rendition takes a bitrate");
+    let name = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Some(name) = broadcast.stats().renditions.keys().next() {
+                return name.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the rendition starts");
+    let track = broadcast.consume().track(&name).expect("the track exists");
+    let _subscribing = track.subscribe(None);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let bps = sent(&broadcast, &name).bytes * 8 / 2;
+    // About 750 kbps at the configured 2 Mbps (see `block_noise`).
+    assert!(
+        bps < 500_000,
+        "{bps} bps over the first two seconds, asked for 150 kbps"
+    );
+    pushing.abort();
+}

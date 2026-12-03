@@ -131,8 +131,9 @@ struct Job {
     reporter: status::Reporter,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
-    /// Bitrates asked for by track name while the task runs, from
-    /// [`LocalBroadcast::set_audio_bitrate`]. Audio only; video ignores it.
+    /// Bitrates asked for by rendition name while the task runs, from
+    /// [`LocalBroadcast::set_audio_bitrate`] and
+    /// [`LocalBroadcast::set_video_bitrate`]. A pre-encoded source ignores it.
     bitrates: watch::Receiver<Bitrates>,
 }
 
@@ -889,6 +890,47 @@ impl LocalBroadcast {
         slot.bitrates.send_modify(|rates| {
             rates.insert(name.to_string(), bitrate);
         });
+        Ok(())
+    }
+
+    /// Retunes the encoder of the video rendition `name` to `bitrate`.
+    ///
+    /// For rate control: a sender follows what its path carries with the
+    /// bitrate of one stream, which changes from the next frame on without a
+    /// keyframe, rather than moving the viewer to another rendition, which
+    /// starts with one. A rendition nobody watches encodes nothing; it opens
+    /// at the rate asked for when a viewer arrives, so a viewer that moves up
+    /// a rung starts at the rate the path was carrying rather than the rung's
+    /// configured rate. The rate holds until the video is set again, which
+    /// starts every rendition at its configured bitrate. The catalog keeps the
+    /// configured bitrate: it describes the rung, not the moment.
+    ///
+    /// The configured bitrate is the most a backend that cannot raise its rate
+    /// (openh264) reaches; VideoToolbox follows a rate above it too.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Closed`] after [`close`](Self::close), and with an
+    /// invalid-argument error if no video is set, `name` is not one of its
+    /// renditions, or the video is pre-encoded.
+    pub fn set_video_bitrate(
+        &self,
+        name: &str,
+        bitrate: moq_net::bandwidth::Rate,
+    ) -> Result<(), Error> {
+        self.check_open()?;
+        let slot = self.shared.video.lock().expect("poisoned");
+        let Some(slot) = slot.as_ref() else {
+            return Err(Error::invalid("no video is set"));
+        };
+        if matches!(slot.source, SlotSource::Encoded) {
+            return Err(Error::invalid("pre-encoded video has no encoder to retune"));
+        }
+        if !slot.names.iter().any(|known| known == name) {
+            return Err(Error::invalid(format!("no video rendition named {name:?}")));
+        }
+        slot.bitrates
+            .send_if_modified(|rates| rates.insert(name.to_string(), bitrate) != Some(bitrate));
         Ok(())
     }
 
