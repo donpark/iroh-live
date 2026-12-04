@@ -95,12 +95,16 @@ impl LinkSampler {
     ) -> Option<NetworkSample> {
         let paths = connection.paths();
         let selected = paths.iter().find(|path| path.is_selected())?;
-        let mut sample = self.sample(
-            PathKey::Quic(selected.id()),
-            &session.stats(),
-            delivery,
-            now,
-        );
+        // Loss is counted on the path the media rides, less that path's MTU
+        // probes. The connection's counts also hold every other path's
+        // packets, such as those in flight on a path when it closes, and
+        // every path's MTU probes; none of them say what the media's path
+        // carries.
+        let mut stats = session.stats();
+        let path = selected.stats();
+        stats.packets_sent = Some(path.sent_packets.saturating_sub(path.sent_plpmtud_probes));
+        stats.packets_lost = Some(path.lost_packets.saturating_sub(path.lost_plpmtud_probes));
+        let mut sample = self.sample(PathKey::Quic(selected.id()), &stats, delivery, now);
         sample.relayed = selected.is_relay();
         Some(sample)
     }
