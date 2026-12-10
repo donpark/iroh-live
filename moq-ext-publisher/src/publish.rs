@@ -1007,6 +1007,45 @@ impl LocalBroadcast {
         Ok(())
     }
 
+    /// Tells players to turn the video `rotation` degrees clockwise before
+    /// showing it, or to show it as encoded with `None`.
+    ///
+    /// For a camera that turns with its device, such as a phone held
+    /// sideways: the encoders keep the sensor's shape and the turn rides the
+    /// catalog, one catalog update instead of an encoder reopen and a
+    /// keyframe. The catalog keeps the nearest quarter turn, and the setting
+    /// outlives [`set_video`](Self::set_video) replacements. Display size and
+    /// flip stay as they are. Setting the current value publishes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Closed`] after [`close`](Self::close), and with a
+    /// catalog error if `rotation` is not finite or the catalog cannot publish.
+    pub fn set_video_rotation(&self, rotation: Option<f64>) -> Result<(), Error> {
+        self.check_open()?;
+        let mut properties = hang::catalog::VideoProperties::default();
+        properties.rotation = rotation;
+        let mut catalog = self.shared.catalog.lock().expect("poisoned");
+        let snapshot = catalog.snapshot();
+        let current = &snapshot.video;
+        properties.display = current.display.clone();
+        properties.flip = current.flip;
+        let mut wanted = current.clone();
+        wanted
+            .set_properties(properties.clone())
+            .map_err(Error::catalog)?;
+        if wanted.rotation == current.rotation {
+            return Ok(());
+        }
+        let at = catalog.next_timestamp();
+        let mut guard = catalog.modify(at).map_err(Error::catalog)?;
+        guard
+            .video
+            .set_properties(properties)
+            .map_err(Error::catalog)?;
+        guard.commit().map_err(Error::catalog)
+    }
+
     /// Creates a latest-value JSON track `name` in the broadcast, next to the media.
     ///
     /// For a setting or a status that rides along with the video and audio:

@@ -2073,3 +2073,46 @@ async fn a_video_rendition_opens_at_the_bitrate_set_before_it_was_watched() {
     );
     pushing.abort();
 }
+
+/// The video's rotation rides the catalog as a quarter turn, clears, and refuses a non-finite turn.
+#[tokio::test]
+async fn video_rotation_rides_the_catalog() {
+    let broadcast = LocalBroadcast::new();
+    let rotation = || {
+        broadcast
+            .shared
+            .catalog
+            .lock()
+            .expect("poisoned")
+            .snapshot()
+            .video
+            .rotation
+    };
+    assert_eq!(rotation(), None);
+    broadcast
+        .set_video_rotation(Some(-90.0))
+        .expect("a quarter turn");
+    assert_eq!(
+        rotation(),
+        Some(270.0),
+        "normalized to a clockwise quarter turn"
+    );
+    broadcast
+        .set_video_rotation(Some(270.0))
+        .expect("the same turn again");
+    assert_eq!(rotation(), Some(270.0));
+    broadcast
+        .set_video_rotation(Some(95.0))
+        .expect("near a quarter turn");
+    assert_eq!(
+        rotation(),
+        Some(90.0),
+        "rounded to the nearest quarter turn"
+    );
+    assert!(broadcast.set_video_rotation(Some(f64::NAN)).is_err());
+    assert_eq!(rotation(), Some(90.0), "a refused turn leaves the last one");
+    broadcast.set_video_rotation(None).expect("cleared");
+    assert_eq!(rotation(), None);
+    broadcast.close();
+    assert!(broadcast.set_video_rotation(Some(90.0)).is_err());
+}
