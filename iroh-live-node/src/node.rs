@@ -295,7 +295,9 @@ impl Node {
         }
     }
 
-    /// Mounts the node on `router` under [`ALPN`](crate::ALPN), moq-lite-07.
+    /// Mounts the node on `router` under every ALPN in
+    /// [`ACCEPTED_ALPNS`](crate::ACCEPTED_ALPNS): moq-lite-07, and moq-lite-06
+    /// for builds from before n0-computer/iroh-live#190.
     ///
     /// Without a router, or an accept loop that hands connections to the
     /// node, the endpoint refuses every incoming connection.
@@ -307,7 +309,9 @@ impl Node {
             "the router runs on another endpoint"
         );
         self.shared.mounted.store(true, Ordering::Relaxed);
-        router.accept(crate::ALPN, self.clone())
+        crate::ACCEPTED_ALPNS
+            .iter()
+            .fold(router, |router, alpn| router.accept(*alpn, self.clone()))
     }
 
     /// Returns the endpoint id of the node.

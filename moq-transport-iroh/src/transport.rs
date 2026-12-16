@@ -60,11 +60,11 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
-    /// ALPN other than [`ALPN`].
+    /// ALPN outside [`ACCEPTED_ALPNS`](crate::ACCEPTED_ALPNS).
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = String::from_utf8_lossy(connection.alpn()).into_owned();
         let peer = connection.remote_id().fmt_short();
-        if alpn.as_bytes() != ALPN {
+        if !crate::ACCEPTED_ALPNS.contains(&alpn.as_bytes()) {
             // Only a handler mounted under a wrong ALPN gets here.
             warn!(%alpn, %peer, "unsupported ALPN");
             return Err(e!(Error::UnsupportedAlpn { alpn }));
@@ -413,11 +413,12 @@ pub(crate) mod tests {
         assert_eq!(client.address(), Address::Setup);
     }
 
+    /// A build from before n0-computer/iroh-live#190 dials moq-lite-06.
     #[tokio::test]
-    async fn accept_refuses_an_older_moq_version() {
+    async fn accept_takes_moq_lite_06() {
         let client = builder().bind().await.expect("bind");
         let server = builder()
-            .alpns(vec![b"moq-lite-06".to_vec()])
+            .alpns(crate::ACCEPTED_ALPNS.iter().map(|alpn| alpn.to_vec()).collect())
             .bind()
             .await
             .expect("bind");
@@ -430,13 +431,38 @@ pub(crate) mod tests {
                 .expect("handshake")
         };
         let (dialed, accepted) = timely("connect", async {
-            tokio::join!(client.connect(server.addr(), b"moq-lite-06"), incoming)
+            tokio::join!(client.connect(server.addr(), crate::PREVIOUS_ALPN), incoming)
+        })
+        .await;
+        let _client = dialed.expect("connect");
+        let accepted = Transport::new(accepted).expect("accept");
+        assert_eq!(accepted.protocol(), Some("moq-lite-06"));
+    }
+
+    #[tokio::test]
+    async fn accept_refuses_an_older_moq_version() {
+        let client = builder().bind().await.expect("bind");
+        let server = builder()
+            .alpns(vec![b"moq-lite-05".to_vec()])
+            .bind()
+            .await
+            .expect("bind");
+        let incoming = async {
+            server
+                .accept()
+                .await
+                .expect("incoming")
+                .await
+                .expect("handshake")
+        };
+        let (dialed, accepted) = timely("connect", async {
+            tokio::join!(client.connect(server.addr(), b"moq-lite-05"), incoming)
         })
         .await;
         let _client = dialed.expect("connect");
         assert!(matches!(
             Transport::new(accepted),
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-05"
         ));
     }
 

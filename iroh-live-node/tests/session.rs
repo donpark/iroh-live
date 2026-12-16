@@ -421,6 +421,72 @@ async fn a_client_sees_only_the_nodes_own_publications() {
     carol.shutdown().await;
 }
 
+/// A build from before n0-computer/iroh-live#190 dials moq-lite-06 (idfon fork).
+///
+/// Alice's endpoint dials bob's node the way such a build does: on moq-lite-06,
+/// publishing her broadcast and reading his. Bob's node takes the session,
+/// serves alice his broadcast and reads hers over the session.
+#[tokio::test]
+#[traced_test]
+async fn a_moq_lite_06_dial_reads_and_is_read() {
+    const ALICE_FIRST: u64 = 1_000_000;
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let bob_cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
+    let path = alice.path("cam");
+    let alice_origin = origin(7);
+    let alice_route = alice_origin
+        .route(path.as_str(), RouteOptions::default())
+        .expect("route");
+    let _alice_cam = TestBroadcast::writing(alice_route.broadcast().clone(), ALICE_FIRST);
+
+    let connection = step(
+        "alice dials bob on moq-lite-06",
+        alice
+            .endpoint
+            .connect(bob.endpoint.addr(), iroh_live_node::PREVIOUS_ALPN),
+    )
+    .await
+    .expect("alice's dial failed");
+    let transport = moq_transport_iroh::Transport::new(connection).expect("a MoQ ALPN");
+    let seen = origin(8);
+    let (session, driver) = step(
+        "alice's handshake",
+        moq_net::Client::new()
+            .with_publisher(alice_origin.consume())
+            .with_subscriber(seen.clone())
+            .connect(moq_net::clock::Instant::now(), transport),
+    )
+    .await
+    .expect("alice's handshake failed");
+    assert_eq!(session.version().alpn(), "moq-lite-06");
+    let _driver = n0_future::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        moq_net::clock::run(driver).await;
+    }));
+
+    let from_bob = step(
+        "alice resolves bob's broadcast",
+        seen.consume()
+            .follow(bob_cam.path().as_str(), None)
+            .expect("follow")
+            .available(),
+    )
+    .await
+    .expect("resolve failed")
+    .expect("the first change is an instance");
+    read_counter(&from_bob).await;
+
+    let with_alice = step("bob's session", session_with(&bob.node, alice.id())).await;
+    let from_alice = step("bob subscribes over it", with_alice.subscribe(path.as_str()))
+        .await
+        .expect("bob's subscribe failed");
+    let counter = read_counter(&from_alice.broadcast()).await;
+    assert!(counter >= ALICE_FIRST, "bob read {counter}");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// Each session with a peer reads what that session announced, and ends with it.
 ///
 /// A second session from alice's endpoint announces a broadcast of its own at

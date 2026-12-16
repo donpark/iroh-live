@@ -135,7 +135,7 @@ pub use moq_net;
 /// A token to present to a peer or a media relay: a JWT or an rcan chain.
 pub use moq_net::auth::Token;
 use moq_transport_iroh as transport;
-pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT};
+pub use moq_transport_iroh::{ACCEPTED_ALPNS, ALPN, HANDSHAKE_TIMEOUT, PREVIOUS_ALPN};
 
 #[cfg(feature = "mdns")]
 pub use self::endpoint::Mdns;

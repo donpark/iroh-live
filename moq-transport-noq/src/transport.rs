@@ -87,11 +87,11 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
-    /// ALPN other than [`ALPN`](crate::ALPN).
+    /// ALPN outside [`ACCEPTED_ALPNS`](crate::ACCEPTED_ALPNS).
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = negotiated_alpn(&connection);
         let peer = peer(&connection);
-        if alpn.as_bytes() != crate::ALPN {
+        if !crate::ACCEPTED_ALPNS.contains(&alpn.as_bytes()) {
             warn!(%alpn, ?peer, "unsupported ALPN");
             return Err(e!(Error::UnsupportedAlpn { alpn }));
         }
@@ -434,7 +434,7 @@ pub(crate) mod tests {
     use noq::{TransportConfig, rustls::RootCertStore};
 
     use super::*;
-    use crate::{ALPN, config};
+    use crate::{ALPN, PREVIOUS_ALPN, config};
 
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -560,9 +560,35 @@ pub(crate) mod tests {
         assert_eq!(client.address(), Address::Setup);
     }
 
+    /// A build from before n0-computer/iroh-live#190 dials moq-lite-06.
+    #[tokio::test]
+    async fn transports_take_moq_lite_06() {
+        let (client_config, server_config) = configs(&[PREVIOUS_ALPN], &[ALPN, PREVIOUS_ALPN], None);
+        let [client, server] = endpoints(server_config);
+        let incoming = async {
+            server
+                .accept()
+                .await
+                .expect("incoming")
+                .await
+                .expect("handshake")
+        };
+        let (dialed, accepted) = timely("connect", async {
+            tokio::join!(
+                Transport::connect_with(&client, client_config, addr(&server), SERVER_NAME),
+                incoming
+            )
+        })
+        .await;
+        let dialed = dialed.expect("dial");
+        let accepted = Transport::new(accepted).expect("accept");
+        assert_eq!(dialed.protocol(), Some("moq-lite-06"));
+        assert_eq!(accepted.protocol(), Some("moq-lite-06"));
+    }
+
     #[tokio::test]
     async fn transports_refuse_an_older_moq_version() {
-        let other = b"moq-lite-06".as_slice();
+        let other = b"moq-lite-05".as_slice();
         let (client_config, server_config) = configs(&[other], &[other], None);
         let [client, server] = endpoints(server_config);
         let incoming = async {
@@ -582,11 +608,11 @@ pub(crate) mod tests {
         .await;
         assert!(matches!(
             dialed,
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-05"
         ));
         assert!(matches!(
             Transport::new(accepted),
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-05"
         ));
     }
 
