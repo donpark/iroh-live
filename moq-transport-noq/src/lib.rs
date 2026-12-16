@@ -43,7 +43,7 @@ pub use self::config::client_config_with_platform_verifier;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 pub use self::config::server_config;
 pub use self::{
-    alpn::{ALPN, versions},
+    alpn::{ACCEPTED_ALPNS, ALPN, PREVIOUS_ALPN, versions},
     config::client_config,
     datagram::AppDatagrams,
     error::{Error, TransportError},

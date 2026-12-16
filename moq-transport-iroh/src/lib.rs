@@ -35,7 +35,8 @@ mod paths;
 mod transport;
 
 pub use moq_transport_noq::{
-    ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, versions,
+    ACCEPTED_ALPNS, ALPN, HANDSHAKE_TIMEOUT, PREVIOUS_ALPN, RecvStream, SendGroup, SendStream,
+    TransportError, versions,
 };
 
 pub use self::{
