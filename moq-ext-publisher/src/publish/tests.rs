@@ -261,6 +261,44 @@ async fn publish_pushed(
     (sender, timings)
 }
 
+/// Reads the audio track `name` of `broadcast`, which the catalog lists.
+async fn listen(broadcast: &LocalBroadcast, name: &str) -> moq_audio::decode::Consumer {
+    let config = broadcast
+        .shared
+        .catalog
+        .lock()
+        .expect("poisoned")
+        .snapshot()
+        .audio
+        .renditions
+        .get(name)
+        .expect("the catalog lists the track")
+        .clone();
+    moq_audio::decode::Consumer::new(
+        &broadcast.consume(),
+        &config,
+        name,
+        moq_audio::decode::Options::default(),
+    )
+    .await
+    .expect("the track decodes")
+}
+
+/// Returns the timestamp of the next audio `reader` hears.
+async fn hear(reader: &mut moq_audio::decode::Consumer) -> moq_net::Timestamp {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            match reader.read().await.expect("the track is healthy") {
+                Some(moq_audio::decode::Read::Frame(frame)) => break frame.timestamp,
+                Some(_) => {}
+                None => panic!("the track ended"),
+            }
+        }
+    })
+    .await
+    .expect("audio within the timeout")
+}
+
 /// Returns the next timing of `timings`, failing the test after [`TIMEOUT`].
 async fn next_timing(timings: &mut AudioTimings) -> AudioFrameTiming {
     tokio::time::timeout(TIMEOUT, timings.next())
@@ -274,6 +312,7 @@ async fn next_timing(timings: &mut AudioTimings) -> AudioFrameTiming {
 async fn audio_timings_cover_every_pushed_frame() {
     let broadcast = LocalBroadcast::new();
     let (sender, mut timings) = publish_pushed(&broadcast).await;
+    let _reader = listen(&broadcast, "pcm").await;
 
     const FRAMES: u64 = 10;
     let pushed_from = std::time::Instant::now();
@@ -358,6 +397,8 @@ async fn audio_timings_follow_a_tone_across_sources() {
     broadcast
         .set_audio(tone(), AudioEncoding::voice())
         .expect("valid");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    let _reader = listen(&broadcast, "opus").await;
     let first = next_timing(&mut timings).await;
     assert!(first.discontinuity, "a publication starts with a break");
     let mut last = first;
@@ -1765,25 +1806,7 @@ async fn a_switch_keeps_the_audio_encoding() {
 async fn a_mute_ends_the_audio_and_an_unmute_resumes_it() {
     let broadcast = LocalBroadcast::new();
     let (sender, mut timings) = publish_pushed(&broadcast).await;
-    let config = broadcast
-        .shared
-        .catalog
-        .lock()
-        .expect("poisoned")
-        .snapshot()
-        .audio
-        .renditions
-        .get("pcm")
-        .expect("the catalog lists the track")
-        .clone();
-    let mut decoder = moq_audio::decode::Consumer::new(
-        &broadcast.consume(),
-        &config,
-        "pcm",
-        moq_audio::decode::Options::default(),
-    )
-    .await
-    .expect("the track decodes");
+    let mut decoder = listen(&broadcast, "pcm").await;
     let mut read = async || {
         tokio::time::timeout(TIMEOUT, decoder.read())
             .await
@@ -1855,6 +1878,105 @@ async fn audio_renditions_each_get_a_track() {
     let audio = broadcast.stats().audio.expect("audio stats");
     let listed: Vec<&str> = audio.renditions.keys().map(String::as_str).collect();
     assert_eq!(listed, ["high", "low"]);
+}
+
+/// Returns the packets the catalog counted for the audio track `name`.
+fn packets(broadcast: &LocalBroadcast, name: &str) -> u64 {
+    let catalog = broadcast.shared.catalog.lock().expect("poisoned");
+    catalog.stats().get(name).map_or(0, |sent| sent.frames)
+}
+
+/// Offers [`TONE_FORMAT`] PCM twice, as `read` and `spare`, and returns its sender and timings.
+async fn publish_spare(
+    broadcast: &LocalBroadcast,
+) -> (moq_ext_sources::FrameSender<moq_audio::Frame>, AudioTimings) {
+    let (sender, source) = AudioSource::push(TONE_FORMAT);
+    let timings = broadcast.audio_timings();
+    broadcast
+        .set_audio_renditions(
+            source,
+            ["read", "spare"]
+                .map(|name| AudioRendition::new(name, AudioEncoding::pcm(TONE_FORMAT))),
+        )
+        .expect("valid renditions");
+    audio_becomes(broadcast, SlotState::Running).await;
+    (sender, timings)
+}
+
+/// An audio rendition nobody reads is on offer, and encodes nothing.
+#[tokio::test]
+async fn an_unread_audio_rendition_encodes_nothing() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_spare(&broadcast).await;
+    let mut reader = listen(&broadcast, "read").await;
+    for index in 0..10 {
+        push_tone(&sender, 1_000_000 + index * 20_000);
+        next_timing(&mut timings).await;
+    }
+    hear(&mut reader).await;
+    assert_eq!(packets(&broadcast, "read"), 10);
+    assert_eq!(packets(&broadcast, "spare"), 0);
+    let status = broadcast.status().borrow().clone();
+    assert!(matches!(
+        status.renditions["spare"],
+        RenditionState::Encoding { .. }
+    ));
+}
+
+/// Whoever turns to an unread audio rendition hears the last 80 ms at once, as on a running one.
+#[tokio::test]
+async fn an_unread_audio_rendition_starts_with_what_was_just_said() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_spare(&broadcast).await;
+    let _first = listen(&broadcast, "read").await;
+    let mut said = Vec::new();
+    for index in 0..20 {
+        push_tone(&sender, 1_000_000 + index * 20_000);
+        said.push(next_timing(&mut timings).await.timestamp);
+    }
+    let mut spare = listen(&broadcast, "spare").await;
+    push_tone(&sender, 1_400_000);
+    next_timing(&mut timings).await;
+    assert_eq!(
+        packets(&broadcast, "spare"),
+        5,
+        "the four frames of the last 80 ms, and this one"
+    );
+    assert_eq!(hear(&mut spare).await, said[16]);
+}
+
+/// An audio rendition stops encoding a moment after its reader left, and
+/// repeats nothing for the next one.
+#[tokio::test]
+async fn an_audio_rendition_pauses_between_readers() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_spare(&broadcast).await;
+    let mut reader = listen(&broadcast, "spare").await;
+    let mut micros = 1_000_000;
+    let mut push = async || {
+        push_tone(&sender, micros);
+        micros += 20_000;
+        next_timing(&mut timings).await
+    };
+    let first = push().await;
+    assert_eq!(hear(&mut reader).await, first.timestamp);
+    drop(reader);
+    assert_eq!(push().await.packets, 1, "a reader could be back at once");
+    tokio::time::sleep(audio::LINGER).await;
+    assert_eq!(push().await.packets, 0, "still encoding");
+    assert_eq!(push().await.packets, 0, "still encoding");
+
+    let mut reader = listen(&broadcast, "spare").await;
+    let now = push().await;
+    assert_eq!(now.packets, 3, "the two frames missed, and this one");
+    let mut heard = Vec::new();
+    while heard.last() != Some(&now.timestamp) {
+        heard.push(hear(&mut reader).await);
+    }
+    assert!(
+        heard.is_sorted_by(|earlier, later| earlier < later),
+        "repeated audio: {heard:?}"
+    );
 }
 
 /// A rendition whose encoder cannot open fails alone, and the others go on.

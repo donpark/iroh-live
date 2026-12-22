@@ -3,10 +3,17 @@
 //! The source is read once and fans out to one encoder per rendition. A
 //! rendition that fails ends on its own, and the others go on.
 //!
+//! A rendition encodes only while someone reads its track, as a microphone's
+//! encode and the video ones do. An application may offer the same audio in
+//! several codecs, and each listener reads one.
+//!
 //! While the broadcast is muted, a raw source's track declares the end of its
 //! audio and publishes nothing, and a pre-encoded source's frames are dropped.
 
-use std::time::Instant;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use moq_ext_sources::{
     AudioFormat, AudioKind, AudioSource, ByPtr, EncodedAudio, Error, PcmFrame, SlotState,
@@ -24,6 +31,19 @@ use super::{
     status::RenditionState,
 };
 use crate::{AudioFrameTiming, stats::AudioEncodeStats};
+
+/// How much audio from before its reader arrived a rendition starts with.
+///
+/// A group of audio holds 100 ms. This and the 20 ms frame that finds the
+/// reader fill one, and a reader starts at the newest group, so it hears both.
+/// One joining a track that is already encoded starts with a group too.
+const PREROLL: Duration = Duration::from_millis(80);
+
+/// How long a rendition goes on encoding after its last reader left.
+///
+/// A reader that reconnects, or changes its mind, finds the encoder with its
+/// history.
+pub(super) const LINGER: Duration = Duration::from_secs(2);
 
 /// Publishes `source` encoded as every rendition of `renditions` until it ends or the slot stops.
 pub(super) async fn run(
@@ -208,6 +228,10 @@ async fn pcm(
         // frame before it, timed or not.
         let starts_over = std::mem::take(&mut discontinuity) | source_clock.broke();
         let lost = std::mem::take(&mut dropped);
+        if starts_over {
+            // Audio from before the break is not what leads up to this frame.
+            encoders.recent.clear();
+        }
         encoders.write(frame, || FrameNote {
             source_timestamp,
             captured_at: Some(sent_at),
@@ -219,12 +243,70 @@ async fn pcm(
     encoders.finish()
 }
 
+/// A running rendition: its encoder, and whether anyone reads what it makes.
+struct Live {
+    /// The track's name.
+    name: String,
+    encoder: moq_audio::encode::Producer,
+    demand: moq_net::track::Demand,
+    reading: Reading,
+}
+
+/// Whether a rendition encodes, by its readers.
+enum Reading {
+    /// Someone reads the track.
+    Wanted,
+    /// The last reader left then; the encoder goes on for [`LINGER`].
+    Left(Instant),
+    /// Nobody reads, and nothing is encoded. Holds the timestamp of the first
+    /// frame the encoder did not get, or `None` when it never had one.
+    Idle(Option<moq_net::Timestamp>),
+}
+
+impl Live {
+    /// Encodes `frame` if someone reads the track, after what of `recent` the encoder missed.
+    fn write(
+        &mut self,
+        recent: &VecDeque<moq_audio::Frame>,
+        frame: &moq_audio::Frame,
+        now: Instant,
+    ) -> Result<(), moq_audio::Error> {
+        if self.demand.wanted() {
+            if let Reading::Idle(since) = self.reading {
+                debug!(rendition = %self.name, "audio rendition wanted: encoding");
+                for missed in recent {
+                    if since.is_none_or(|since| missed.timestamp >= since) {
+                        self.encoder.write(missed)?;
+                    }
+                }
+            }
+            self.reading = Reading::Wanted;
+            return self.encoder.write(frame);
+        }
+        match self.reading {
+            Reading::Idle(_) => return Ok(()),
+            Reading::Wanted => self.reading = Reading::Left(now),
+            Reading::Left(since) if now.duration_since(since) >= LINGER => {
+                debug!(rendition = %self.name, "audio rendition unread: not encoding");
+                self.reading = Reading::Idle(Some(frame.timestamp));
+                // The audio ends here for whoever comes next, as at a mute, and
+                // the encoder starts anew with them.
+                return self.encoder.discontinuity().map(drop);
+            }
+            Reading::Left(_) => {}
+        }
+        self.encoder.write(frame)
+    }
+}
+
 /// The encoder of every rendition that still runs, fed from one source.
 struct Encoders<'a> {
     job: &'a Job,
     stats: &'a SharedCell<AudioEncodeStats>,
-    /// Each running rendition's track name and encoder, in the order given.
-    live: Vec<(String, moq_audio::encode::Producer)>,
+    /// Each running rendition, in the order given.
+    live: Vec<Live>,
+    /// The frames of the last [`PREROLL`], for a rendition that gets a reader.
+    recent: VecDeque<moq_audio::Frame>,
     /// Why the last rendition to fail failed, for when none is left.
     last_err: Option<Error>,
 }
@@ -244,6 +326,7 @@ impl<'a> Encoders<'a> {
             job,
             stats,
             live: Vec::with_capacity(renditions.len()),
+            recent: VecDeque::new(),
             last_err: None,
         };
         for rendition in renditions {
@@ -261,7 +344,12 @@ impl<'a> Encoders<'a> {
                             encoder: rendition.encoding.config.codec.to_string(),
                         },
                     );
-                    encoders.live.push((rendition.name.clone(), encoder));
+                    encoders.live.push(Live {
+                        name: rendition.name.clone(),
+                        demand: encoder.demand(),
+                        encoder,
+                        reading: Reading::Idle(None),
+                    });
                 }
                 Err(err) => encoders.fail(&rendition.name, Error::encoder(err)),
             }
@@ -273,7 +361,7 @@ impl<'a> Encoders<'a> {
 
     /// Returns the track names of the running renditions.
     fn names(&self) -> Vec<&str> {
-        self.live.iter().map(|(name, _)| name.as_str()).collect()
+        self.live.iter().map(|live| live.name.as_str()).collect()
     }
 
     /// Marks rendition `name` failed with `err`, and drops it from the stats.
@@ -296,7 +384,7 @@ impl<'a> Encoders<'a> {
 
     /// Retunes every running rendition that `rates` names to its rate.
     fn retune(&mut self, rates: &Bitrates) {
-        for (name, encoder) in &mut self.live {
+        for Live { name, encoder, .. } in &mut self.live {
             let Some(&rate) = rates.get(name.as_str()) else {
                 continue;
             };
@@ -313,9 +401,13 @@ impl<'a> Encoders<'a> {
     }
 
     /// Starts every encoder's timeline again at the next frame.
+    ///
+    /// An idle one starts it at its next frame anyway.
     fn reanchor(&mut self) {
-        for (_, encoder) in &mut self.live {
-            encoder.reanchor();
+        for live in &mut self.live {
+            if !matches!(live.reading, Reading::Idle(_)) {
+                live.encoder.reanchor();
+            }
         }
     }
 
@@ -323,7 +415,8 @@ impl<'a> Encoders<'a> {
     ///
     /// A rendition whose encoder fails ends, and this fails only when none is left.
     fn discontinuity(&mut self) -> Result<(), Error> {
-        self.retain_working(|encoder| encoder.discontinuity().map(drop))
+        self.recent.clear();
+        self.retain_working(|live| live.encoder.discontinuity().map(drop))
     }
 
     /// Runs `step` on every rendition's encoder, ending each one it fails on.
@@ -331,13 +424,13 @@ impl<'a> Encoders<'a> {
     /// Fails only when no rendition is left.
     fn retain_working(
         &mut self,
-        mut step: impl FnMut(&mut moq_audio::encode::Producer) -> Result<(), moq_audio::Error>,
+        mut step: impl FnMut(&mut Live) -> Result<(), moq_audio::Error>,
     ) -> Result<(), Error> {
         let mut failed = Vec::new();
-        self.live.retain_mut(|(name, encoder)| match step(encoder) {
+        self.live.retain_mut(|live| match step(live) {
             Ok(()) => true,
             Err(err) => {
-                failed.push((std::mem::take(name), Error::encoder(err)));
+                failed.push((std::mem::take(&mut live.name), Error::encoder(err)));
                 false
             }
         });
@@ -347,7 +440,7 @@ impl<'a> Encoders<'a> {
         self.check_any()
     }
 
-    /// Encodes `frame` into every rendition.
+    /// Encodes `frame` into every rendition someone reads.
     ///
     /// A rendition whose encoder fails ends, and this fails only when none is
     /// left. Sends the frame's timing while an
@@ -363,7 +456,12 @@ impl<'a> Encoders<'a> {
             .audio_timings
             .is_observed()
             .then(|| (note(), self.sent(), Instant::now()));
-        self.retain_working(|encoder| encoder.write(&frame))?;
+        let recent = std::mem::take(&mut self.recent);
+        let now = Instant::now();
+        let written = self.retain_working(|live| live.write(&recent, &frame, now));
+        self.recent = recent;
+        self.remember(&frame);
+        written?;
         self.stats.update(|stats| stats.frames += 1);
         if let Some((note, (packets_before, bytes_before), written_at)) = timed {
             let encoded_at = Instant::now();
@@ -386,6 +484,17 @@ impl<'a> Encoders<'a> {
         Ok(())
     }
 
+    /// Keeps `frame` for a rendition that gets a reader, and lets go of what is too old.
+    fn remember(&mut self, frame: &moq_audio::Frame) {
+        let micros = |frame: &moq_audio::Frame| frame.timestamp.as_micros().unwrap_or_default();
+        while let Some(oldest) = self.recent.front()
+            && micros(oldest) + PREROLL.as_micros() <= micros(frame)
+        {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(frame.clone());
+    }
+
     /// Returns the packets and payload bytes the catalog counted so far, summed over the running renditions.
     // TODO(upstream): `stats()` builds a map of every rendition for the
     // entries read here. A per-track accessor, or counts from
@@ -394,7 +503,7 @@ impl<'a> Encoders<'a> {
         let stats = self.job.catalog.stats();
         self.live
             .iter()
-            .fold((0, 0), |(packets, bytes), (name, _)| {
+            .fold((0, 0), |(packets, bytes), Live { name, .. }| {
                 let sent = stats.get(name.as_str());
                 // The catalog keys its stats by rendition ID, which is the track name for audio.
                 debug_assert!(sent.is_some(), "no catalog stats for audio track {name}");
@@ -407,7 +516,7 @@ impl<'a> Encoders<'a> {
     /// Finishes every rendition's track once every packet is out.
     fn finish(self) -> Result<(), Error> {
         let mut result = Ok(());
-        for (name, encoder) in self.live {
+        for Live { name, encoder, .. } in self.live {
             if let Err(err) = encoder.finish() {
                 debug!(rendition = %name, error = %err, "audio rendition did not finish cleanly");
                 result = Err(Error::encoder(err));

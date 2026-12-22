@@ -31,7 +31,8 @@ encodes the same frames. A rendition's place in the ladder is its *rung*.
 
 Each viewer's player plays one rendition at a time, and picks the one its
 link can carry. A rendition encodes only while at least one viewer
-subscribes to it, so an unwatched rendition costs no CPU.
+subscribes to it, so an unwatched rendition costs no CPU. The same holds for
+audio offered in several codecs: only the ones someone listens to encode.
 
 ## The catalog
 
