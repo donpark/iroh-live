@@ -98,3 +98,27 @@ absolute_paths = "allow"
 manual_let_else = "warn"
 allow_attributes_without_reason = "warn"
 mod_module_files = "deny"
+
+# donpark/moq branch idfon-f12de56, on the rev above: the publisher lists a
+# successor track under its own name, which upstream has no setting for.
+[patch."https://github.com/moq-dev/moq"]
+hang = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kio = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kio-macros = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kixel-net = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kongest = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kuic = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+kuic-sock = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-audio = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-auth = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-crypto = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-json = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-msf = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-mux = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-net = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-relay = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-stats = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-tokio = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-uring = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+moq-video = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }
+qmux = { git = "https://github.com/donpark/moq", rev = "9f1617e65b5ce51b699e3b65bab4bd4d15517627" }

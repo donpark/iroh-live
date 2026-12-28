@@ -690,7 +690,11 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
         let clock = moq_mux::Clock::new();
         let config = moq_mux::catalog::Config::default()
             .with_catalog(hang::catalog::Catalog::default())
-            .with_clock(clock.clone());
+            .with_clock(clock.clone())
+            // A video whose size or codec settings change goes on under a new
+            // name. Players built before a rendition's `track` could move stay
+            // on the track that ended.
+            .with_renamed_successors();
         let catalog =
             moq_mux::catalog::Producer::new(&mut producer, config).map_err(Error::broadcast)?;
         let span = info_span!("broadcast");
