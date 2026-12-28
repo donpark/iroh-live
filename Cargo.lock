@@ -2815,7 +2815,7 @@ dependencies = [
 [[package]]
 name = "hang"
 version = "0.22.8"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "derive_more",
@@ -4201,7 +4201,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kio"
 version = "0.7.5"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "crossbeam-epoch",
  "kio-macros",
@@ -4217,7 +4217,7 @@ dependencies = [
 [[package]]
 name = "kio-macros"
 version = "0.7.1"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4227,7 +4227,7 @@ dependencies = [
 [[package]]
 name = "kixel-net"
 version = "0.1.3"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -4292,7 +4292,7 @@ dependencies = [
 [[package]]
 name = "kongest"
 version = "0.1.5"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "kio",
  "rand",
@@ -4322,7 +4322,7 @@ dependencies = [
 [[package]]
 name = "kuic"
 version = "0.1.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "fastbloom",
@@ -4346,7 +4346,7 @@ dependencies = [
 [[package]]
 name = "kuic-sock"
 version = "0.1.4"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4811,7 +4811,7 @@ dependencies = [
 [[package]]
 name = "moq-audio"
 version = "0.22.12"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "block2 0.6.2",
  "bytes",
@@ -4831,9 +4831,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
  "opusic-sys",
- "oxideav-aac",
- "oxideav-ac3",
- "oxideav-core 0.1.45",
  "pipewire",
  "rand",
  "ringbuf",
@@ -4851,7 +4848,7 @@ dependencies = [
 [[package]]
 name = "moq-auth"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "base64 0.23.1",
  "hashbrown 0.17.2",
@@ -4879,7 +4876,7 @@ dependencies = [
 [[package]]
 name = "moq-crypto"
 version = "0.22.3"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "hex",
  "jni 0.22.4",
@@ -5026,7 +5023,7 @@ dependencies = [
 [[package]]
 name = "moq-json"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "kio",
@@ -5041,7 +5038,7 @@ dependencies = [
 [[package]]
 name = "moq-msf"
 version = "0.22.3"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "serde",
  "serde_json",
@@ -5051,7 +5048,7 @@ dependencies = [
 [[package]]
 name = "moq-mux"
 version = "0.22.12"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "base64 0.23.1",
  "bitstream-io",
@@ -5084,7 +5081,7 @@ dependencies = [
 [[package]]
 name = "moq-net"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -5105,7 +5102,7 @@ dependencies = [
 [[package]]
 name = "moq-relay"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "anyhow",
  "axum",
@@ -5153,7 +5150,7 @@ dependencies = [
 [[package]]
 name = "moq-stats"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "kio",
  "moq-json",
@@ -5169,7 +5166,7 @@ dependencies = [
 [[package]]
 name = "moq-tokio"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "dns-lookup",
@@ -5249,7 +5246,7 @@ dependencies = [
 [[package]]
 name = "moq-uring"
 version = "0.22.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "http",
@@ -5274,7 +5271,7 @@ dependencies = [
 [[package]]
 name = "moq-video"
 version = "0.22.12"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "anyhow",
  "ash",
@@ -6619,46 +6616,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxideav-aac"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2ff4abc0aee8e2a21a075a4a2b1bb12aa9fbde14e0343908effe4037c9f2baf"
-dependencies = [
- "oxideav-core 0.3.0",
-]
-
-[[package]]
-name = "oxideav-ac3"
-version = "0.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee9b9b189b44ee1934f1166cd69e6bd3be03af0430bb26e46c74395771f1a6d0"
-dependencies = [
- "oxideav-core 0.1.45",
-]
-
-[[package]]
-name = "oxideav-core"
-version = "0.1.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eadbcf22a862034332b38b8a1fdf264474b04e7a3a85bf552a359e5b26988b8"
-dependencies = [
- "bytemuck",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "oxideav-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "955674e1e16afb39cbc6332076392acbcad6769b9662340bb084d06cb3a4c3ab"
-dependencies = [
- "bytemuck",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "papaya"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7205,7 +7162,7 @@ dependencies = [
 [[package]]
 name = "qmux"
 version = "0.8.7"
-source = "git+https://github.com/donpark/moq?rev=9f1617e65b5ce51b699e3b65bab4bd4d15517627#9f1617e65b5ce51b699e3b65bab4bd4d15517627"
+source = "git+https://github.com/donpark/moq?rev=3d3d7c005be87f565271b3dd06497173e00c3206#3d3d7c005be87f565271b3dd06497173e00c3206"
 dependencies = [
  "bytes",
  "futures-util",
