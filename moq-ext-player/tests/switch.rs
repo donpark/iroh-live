@@ -22,6 +22,9 @@ use moq_ext_player::{
 use moq_ext_publisher::{LocalBroadcast, SlotState};
 use moq_ext_sources::{VideoFormat, VideoSource};
 
+/// The gap between frames at 30 fps, in microseconds.
+const FRAME_MICROS: u64 = 33_333;
+
 /// Plays `broadcast` in-process.
 fn play(broadcast: &LocalBroadcast) -> (moq_ext_player::Player, VideoFrames) {
     let player = RemoteBroadcast::from_local(broadcast)
@@ -200,6 +203,82 @@ async fn replacing_the_video_source_keeps_playing() {
             &format!("SD pattern in round {round}"),
         )
         .await;
+    }
+}
+
+/// A publisher may keep a rendition's name and move it to a new track when the picture size changes.
+///
+/// moq's own publishers do. `LocalBroadcast` lists the new track under a new
+/// name instead, so this one publishes without it.
+#[tokio::test]
+async fn a_rendition_that_moves_to_a_new_track_keeps_playing() {
+    let mut broadcast = moq_net::broadcast::Info::new().produce();
+    let remote = RemoteBroadcast::from_consumer(broadcast.consume());
+    let catalog = moq_mux::catalog::Producer::new(&mut broadcast, Default::default())
+        .expect("a fresh broadcast");
+    let track = broadcast
+        .create_track(
+            "video",
+            Some(catalog.track_info(hang::catalog::PRIORITY.video)),
+        )
+        .expect("a free name");
+    let mut import =
+        moq_mux::codec::h264::Import::new(track, catalog.reserve(), Default::default())
+            .expect("a valid track");
+    let player = remote
+        .play(PlayerConfig::default())
+        .expect("a valid config");
+    let mut frames = player.video_frames();
+
+    let (resize, size) = tokio::sync::watch::channel(SD);
+    let publish = async move {
+        let mut split = moq_mux::codec::h264::Split::new();
+        let mut opened: Option<(moq_video::Size, moq_video::encode::Encoder)> = None;
+        let mut tick = tokio::time::interval(Duration::from_micros(FRAME_MICROS));
+        for index in 0u64.. {
+            tick.tick().await;
+            let size = *size.borrow();
+            if opened.as_ref().is_none_or(|(open, _)| *open != size) {
+                let mut config = moq_video::encode::Config::new(size.width, size.height, fps(30));
+                config.backend = moq_video::encode::Backend::Software;
+                let encoder = moq_video::encode::Encoder::new(&config).expect("openh264 opens");
+                opened = Some((size, encoder));
+            }
+            let (_, encoder) = opened.as_mut().expect("just opened");
+            let rgba = vec![200u8; size.pixels() as usize * 4];
+            let surface = moq_video::frame::Surface::rgba(&rgba, size).expect("a whole picture");
+            let at = moq_net::Timestamp::from_micros(index * FRAME_MICROS).expect("in range");
+            encoder
+                .encode(&moq_video::Frame::new(at, surface))
+                .expect("openh264 takes every frame");
+            while let Some(unit) = encoder.receive().expect("openh264 hands out its units") {
+                let mut units = split
+                    .decode(&unit.payload, unit.timestamp)
+                    .expect("Annex B");
+                units.extend(split.flush(unit.timestamp).expect("a whole unit"));
+                import.decode(units).expect("the track is open");
+            }
+        }
+    };
+
+    let watch = async {
+        for size in [SD, HD, SD] {
+            resize.send_replace(size);
+            // A player that does not follow the track asks for the video that
+            // ended again after two seconds.
+            let bound = Duration::from_millis(1_500);
+            let shown =
+                async { while frames.next().await.expect("the video goes on").size() != size {} };
+            tokio::time::timeout(bound, shown)
+                .await
+                .unwrap_or_else(|_| panic!("no {size:?} picture within {bound:?}"));
+        }
+        let moved = catalog.snapshot().video.renditions["video"].track.clone();
+        assert_eq!(moved.as_deref(), Some("video/2"));
+    };
+    tokio::select! {
+        () = watch => {}
+        () = publish => unreachable!("it publishes without end"),
     }
 }
 

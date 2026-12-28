@@ -4,7 +4,7 @@
 //! failures into one [`Desired`] value for the video supervisor. It never
 //! opens a decoder.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use moq_ext_adaptive::{
     Adaptation, Backoffs, Bound, Constraints, PinProblem, RenditionMode, Target,
@@ -171,6 +171,11 @@ struct Selector {
     bound: Bound,
     backoffs: Backoffs,
     generation: u64,
+    /// The track each chosen rendition was last read from.
+    ///
+    /// A publisher may keep a rendition's name and move it to a new track,
+    /// ending the old one, when its picture size or codec settings change.
+    tracks: BTreeMap<String, String>,
     last_config: Option<Config>,
     restart: u64,
     /// The target whose track ended with nothing to follow it.
@@ -226,6 +231,7 @@ impl Selector {
             bound: Bound::new(adaptation),
             backoffs: Backoffs::default(),
             generation: 0,
+            tracks: BTreeMap::new(),
             last_config: None,
             restart: 0,
             ended: None,
@@ -381,6 +387,19 @@ impl Selector {
         }
         let step_down =
             moq_ext_adaptive::step_down(&mode, &rungs, choice.as_deref(), on_screen.as_deref());
+        self.tracks
+            .retain(|name, _| catalog.video.renditions.contains_key(name));
+        if let Some((name, config)) = choice
+            .as_deref()
+            .and_then(|name| catalog.video.renditions.get_key_value(name))
+        {
+            let track = hang::catalog::Reference::track(config, name);
+            let before = self.tracks.insert(name.clone(), track.to_owned());
+            if before.is_some_and(|before| before != track) {
+                debug!(rendition = %name, %track, "the rendition moved to a new track");
+                self.generation += 1;
+            }
+        }
         let next = choice.and_then(|name| {
             let config = catalog.video.renditions.get(&name)?.clone();
             Some(Desired {
